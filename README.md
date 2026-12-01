@@ -30,7 +30,7 @@
 
 ### 动态交互预览
 
-> 展示全新 **Bento 精密触感桌面界面** 的完整交互流程：浅色 Bento 总览 → 一键写入 `BootNext`（深邃曜石主卡片实时亮起） → 浅/深色主题一键切换 → 重启二次确认与强制重启开关 → 应用内 GitHub Releases 实时进度更新：
+> 全新 **Bento 精密触感桌面界面** 的完整交互流程：浅色 Bento 总览 → 一键写入 `BootNext`（深邃曜石主卡片实时亮起） → 浅/深色主题一键切换 → 重启二次确认与强制重启开关 → 应用内 GitHub Releases 实时进度更新：
 
 <div align="center">
   <img src="docs/images/ui-demo.gif" alt="NextBoot v0.2 Bento UI 交互演示" width="760" />
