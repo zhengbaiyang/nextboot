@@ -64,6 +64,7 @@ pub struct GitHubAsset {
 pub enum TargetPlatform {
     Windows,
     Linux,
+    MacOs,
     Other,
 }
 
@@ -77,7 +78,11 @@ impl TargetPlatform {
         {
             Self::Linux
         }
-        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        #[cfg(target_os = "macos")]
+        {
+            Self::MacOs
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         {
             Self::Other
         }
@@ -98,10 +103,41 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
     lat > cur
 }
 
-pub fn select_best_asset<'a>(
+pub fn select_best_macos_asset<'a>(
     assets: &'a [GitHubAsset],
-    platform: TargetPlatform,
+    arch: &str,
 ) -> Option<&'a GitHubAsset> {
+    let arch_suffixes: &[&str] = match arch {
+        "x86_64" => &["_x64.dmg", "_x86_64.dmg", "-x64.dmg", "-x86_64.dmg"],
+        "aarch64" => &["_aarch64.dmg", "_arm64.dmg", "-aarch64.dmg", "-arm64.dmg"],
+        _ => &[],
+    };
+
+    if !arch_suffixes.is_empty() {
+        if let Some(matched_dmg) = assets.iter().find(|a| {
+            let lower = a.name.to_ascii_lowercase();
+            arch_suffixes.iter().any(|suffix| lower.ends_with(suffix))
+        }) {
+            return Some(matched_dmg);
+        }
+    }
+
+    if let Some(any_dmg) = assets
+        .iter()
+        .find(|a| a.name.to_ascii_lowercase().ends_with(".dmg"))
+    {
+        return Some(any_dmg);
+    }
+
+    assets
+        .iter()
+        .find(|a| a.name.to_ascii_lowercase().ends_with(".app.tar.gz"))
+}
+
+pub fn select_best_asset(
+    assets: &[GitHubAsset],
+    platform: TargetPlatform,
+) -> Option<&GitHubAsset> {
     match platform {
         TargetPlatform::Windows => {
             if let Some(setup) = assets
@@ -123,6 +159,7 @@ pub fn select_best_asset<'a>(
         TargetPlatform::Linux => assets
             .iter()
             .find(|a| a.name.to_ascii_lowercase().ends_with(".deb")),
+        TargetPlatform::MacOs => select_best_macos_asset(assets, std::env::consts::ARCH),
         TargetPlatform::Other => None,
     }
 }
@@ -205,26 +242,40 @@ pub fn compute_percent(downloaded: u64, total: Option<u64>) -> u8 {
 
 pub fn mock_update_info(platform: TargetPlatform) -> UpdateInfo {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
-    let latest_version = "0.3.0".to_string();
+    let latest_version = "0.4.0".to_string();
     let has_update = is_newer_version(&current_version, &latest_version);
 
     let (asset_name, asset_size, download_url) = match platform {
         TargetPlatform::Windows => (
-            Some("NextBoot_0.3.0_x64-setup.exe".to_string()),
+            Some("NextBoot_0.4.0_x64-setup.exe".to_string()),
             Some(8_421_376),
             Some(
-                "https://github.com/zhengbaiyang/nextboot/releases/download/v0.3.0/NextBoot_0.3.0_x64-setup.exe"
+                "https://github.com/zhengbaiyang/nextboot/releases/download/v0.4.0/NextBoot_0.4.0_x64-setup.exe"
                     .to_string(),
             ),
         ),
         TargetPlatform::Linux => (
-            Some("NextBoot_0.3.0_amd64.deb".to_string()),
+            Some("NextBoot_0.4.0_amd64.deb".to_string()),
             Some(7_864_320),
             Some(
-                "https://github.com/zhengbaiyang/nextboot/releases/download/v0.3.0/NextBoot_0.3.0_amd64.deb"
+                "https://github.com/zhengbaiyang/nextboot/releases/download/v0.4.0/NextBoot_0.4.0_amd64.deb"
                     .to_string(),
             ),
         ),
+        TargetPlatform::MacOs => {
+            let asset = if std::env::consts::ARCH == "aarch64" {
+                "NextBoot_0.4.0_aarch64.dmg"
+            } else {
+                "NextBoot_0.4.0_x64.dmg"
+            };
+            (
+                Some(asset.to_string()),
+                Some(9_175_040),
+                Some(format!(
+                    "https://github.com/zhengbaiyang/nextboot/releases/download/v0.4.0/{asset}"
+                )),
+            )
+        }
         TargetPlatform::Other => (None, None, None),
     };
 
@@ -232,7 +283,7 @@ pub fn mock_update_info(platform: TargetPlatform) -> UpdateInfo {
         current_version,
         latest_version,
         has_update,
-        release_name: "NextBoot v0.3.0（模拟预览）".to_string(),
+        release_name: "NextBoot v0.4.0（模拟预览）".to_string(),
         release_notes: concat!(
             "### 更新亮点\n",
             "- 扩展 20+ Linux 发行版自动识别与专属图标（Arch / Deepin / Manjaro / Fedora / 银河麒麟等）\n",
@@ -242,7 +293,7 @@ pub fn mock_update_info(platform: TargetPlatform) -> UpdateInfo {
         )
         .to_string(),
         published_at: Some("2026-11-20T08:30:00Z".to_string()),
-        html_url: "https://github.com/zhengbaiyang/nextboot/releases/tag/v0.3.0".to_string(),
+        html_url: "https://github.com/zhengbaiyang/nextboot/releases/tag/v0.4.0".to_string(),
         asset_name,
         asset_size,
         download_url,
@@ -597,7 +648,39 @@ async fn install_downloaded_asset(
     ))
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(target_os = "macos")]
+async fn install_downloaded_asset(
+    app: &tauri::AppHandle,
+    dest_path: &Path,
+    safe_name: &str,
+    downloaded: u64,
+    total: Option<u64>,
+) -> Result<String, ApiError> {
+    std::process::Command::new("/usr/bin/open")
+        .arg(dest_path)
+        .spawn()
+        .map_err(|e| ApiError {
+            code: "install_error".to_string(),
+            message: format!("打开更新镜像 {} 失败: {e}", dest_path.display()),
+        })?;
+
+    emit_progress(
+        app,
+        UpdateProgress {
+            downloaded,
+            total: total.or(Some(downloaded)),
+            percent: 100,
+            stage: "done".to_string(),
+            message: "已打开更新镜像，请将 NextBoot.app 拖入「应用程序 (/Applications)」文件夹替换旧版本后重新启动。".to_string(),
+        },
+    );
+
+    Ok(format!(
+        "已打开 {safe_name}，请将 NextBoot.app 拖入 /Applications 完成更新。"
+    ))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 async fn install_downloaded_asset(
     _app: &tauri::AppHandle,
     _dest_path: &Path,
@@ -749,6 +832,62 @@ mod tests {
     }
 
     #[test]
+    fn macos_asset_selection_prefers_arch_dmg_then_any_dmg_then_tar_gz() {
+        let make_asset = |name: &str| GitHubAsset {
+            name: name.to_string(),
+            size: 9_000_000,
+            browser_download_url: format!(
+                "https://github.com/zhengbaiyang/nextboot/releases/download/v0.3.0/{name}"
+            ),
+        };
+
+        let all_mac = vec![
+            make_asset("NextBoot_0.3.0_aarch64.dmg"),
+            make_asset("NextBoot_0.3.0_x64.dmg"),
+            make_asset("NextBoot_0.3.0_x64.app.tar.gz"),
+        ];
+
+        assert_eq!(
+            select_best_macos_asset(&all_mac, "x86_64")
+                .expect("should pick x64.dmg")
+                .name,
+            "NextBoot_0.3.0_x64.dmg"
+        );
+        assert_eq!(
+            select_best_macos_asset(&all_mac, "aarch64")
+                .expect("should pick aarch64.dmg")
+                .name,
+            "NextBoot_0.3.0_aarch64.dmg"
+        );
+
+        let generic_dmg = vec![
+            make_asset("NextBoot_0.3.0_x64.app.tar.gz"),
+            make_asset("NextBoot_0.3.0_universal.dmg"),
+        ];
+        assert_eq!(
+            select_best_macos_asset(&generic_dmg, "x86_64")
+                .expect("should fall back to generic .dmg")
+                .name,
+            "NextBoot_0.3.0_universal.dmg"
+        );
+
+        let tar_only = vec![
+            make_asset("NextBoot_0.3.0_amd64.deb"),
+            make_asset("NextBoot_0.3.0_x64.app.tar.gz"),
+        ];
+        assert_eq!(
+            select_best_macos_asset(&tar_only, "x86_64")
+                .expect("should fall back to .app.tar.gz")
+                .name,
+            "NextBoot_0.3.0_x64.app.tar.gz"
+        );
+
+        let non_mac = sample_assets();
+        assert!(select_best_asset(&non_mac, TargetPlatform::MacOs).is_none());
+        assert!(select_best_macos_asset(&[], "x86_64").is_none());
+    }
+
+    #[test]
     fn download_url_validation_accepts_trusted_hosts_only() {
         assert!(validate_download_url(
             "https://github.com/zhengbaiyang/nextboot/releases/download/v0.2.0/NextBoot_0.2.0_x64-setup.exe"
@@ -836,7 +975,7 @@ mod tests {
         let win_mock = mock_update_info(TargetPlatform::Windows);
         assert!(win_mock.is_mock);
         assert_eq!(win_mock.current_version, env!("CARGO_PKG_VERSION"));
-        assert_eq!(win_mock.latest_version, "0.3.0");
+        assert_eq!(win_mock.latest_version, "0.4.0");
         assert!(win_mock.has_update);
         assert!(win_mock
             .asset_name
@@ -846,5 +985,8 @@ mod tests {
 
         let linux_mock = mock_update_info(TargetPlatform::Linux);
         assert!(linux_mock.asset_name.as_deref().unwrap().ends_with(".deb"));
+
+        let mac_mock = mock_update_info(TargetPlatform::MacOs);
+        assert!(mac_mock.asset_name.as_deref().unwrap().ends_with(".dmg"));
     }
 }

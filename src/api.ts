@@ -9,7 +9,7 @@ import type {
   UpdateProgress,
 } from "./types";
 
-export const APP_VERSION = "0.2.1";
+export const APP_VERSION = "0.3.0";
 
 function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -33,7 +33,14 @@ let browserMockState: BootState = {
   boot_current: "0002",
   boot_next: null,
   default_boot: "0001",
-  boot_order: ["0001", "0002", "0003", "0004", "0005", "0006"],
+  boot_order: ["0001", "0002", "0003", "0004", "0007", "0005", "0006"],
+  bootloader: {
+    kind: "opencore",
+    version: "REL-109-2026-10-21",
+    active_runtime: false,
+    boot_var_routing: true,
+    efi_location: "\\EFI\\OC\\OpenCore.efi",
+  },
   entries: [
     {
       id: 1,
@@ -100,6 +107,22 @@ let browserMockState: BootState = {
       risk_warning: null,
     },
     {
+      id: 7,
+      id_hex: "0007",
+      description: "OpenCore",
+      display_name: "macOS (OpenCore)",
+      efi_path: "\\EFI\\OC\\OpenCore.efi",
+      os_kind: "mac_os",
+      os_label: "macOS (OpenCore)",
+      active: true,
+      is_primary_os: true,
+      is_current: false,
+      is_default: false,
+      is_next: false,
+      order_index: 4,
+      risk_warning: null,
+    },
+    {
       id: 5,
       id_hex: "0005",
       description: "UEFI: PXE IPv4 Realtek PCIe GBE",
@@ -112,7 +135,7 @@ let browserMockState: BootState = {
       is_current: false,
       is_default: false,
       is_next: false,
-      order_index: 4,
+      order_index: 5,
       risk_warning: "这是网络启动项 (PXE/HTTP)，远控选择可能导致开机卡死失联。",
     },
     {
@@ -128,7 +151,7 @@ let browserMockState: BootState = {
       is_current: false,
       is_default: false,
       is_next: false,
-      order_index: 5,
+      order_index: 6,
       risk_warning: "这是主板固件或 UEFI Shell 工具，不会进入操作系统。",
     },
   ],
@@ -246,9 +269,9 @@ export async function checkForUpdates(): Promise<UpdateInfo> {
     await new Promise((r) => window.setTimeout(r, 220));
     return {
       current_version: APP_VERSION,
-      latest_version: "0.3.0",
+      latest_version: "0.4.0",
       has_update: true,
-      release_name: "NextBoot v0.3.0 — 远控引导与更新体验升级",
+      release_name: "NextBoot v0.4.0 — 远控引导与更新体验升级",
       release_notes: [
         "### 核心更新",
         "- 新增 20+ 主流 Linux 发行版 UEFI 识别与专属图标（Arch、Manjaro、Fedora、Deepin/UOS、银河麒麟、NixOS 等）",
@@ -258,10 +281,10 @@ export async function checkForUpdates(): Promise<UpdateInfo> {
       ].join("\n"),
       published_at: "2026-11-20T10:30:00Z",
       html_url: "https://github.com/zhengbaiyang/nextboot/releases/latest",
-      asset_name: "NextBoot_0.3.0_x64-setup.exe",
+      asset_name: "NextBoot_0.4.0_x64-setup.exe",
       asset_size: 8_942_150,
       download_url:
-        "https://github.com/zhengbaiyang/nextboot/releases/download/v0.3.0/NextBoot_0.3.0_x64-setup.exe",
+        "https://github.com/zhengbaiyang/nextboot/releases/download/v0.4.0/NextBoot_0.4.0_x64-setup.exe",
       is_mock: true,
     };
   }

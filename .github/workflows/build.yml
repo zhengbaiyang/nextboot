@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-22.04]
+        os: [windows-latest, ubuntu-22.04, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -45,6 +45,9 @@ jobs:
             os: windows-latest
           - platform: ubuntu-22.04-x64
             os: ubuntu-22.04
+          - platform: macos-x64
+            os: macos-15
+            target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -57,6 +60,10 @@ jobs:
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Add macOS x86_64 Rust target
+        if: runner.os == 'macOS'
+        run: rustup target add ${{ matrix.target }}
 
       - name: Install Linux Tauri system dependencies
         if: runner.os == 'Linux'
@@ -74,10 +81,40 @@ jobs:
         run: npm install
 
       - name: Build CLI binary (release)
+        if: runner.os != 'macOS'
         run: cargo build --release -p boot-cli
 
+      - name: Build macOS CLI binary (x86_64 release)
+        if: runner.os == 'macOS'
+        run: cargo build --release -p boot-cli --target ${{ matrix.target }}
+
       - name: Build Tauri desktop application
+        if: runner.os != 'macOS'
         run: npm run tauri build
+
+      - name: Build macOS Tauri desktop application (x86_64 app)
+        if: runner.os == 'macOS'
+        run: npm run tauri build -- --target ${{ matrix.target }} --bundles app
+
+      - name: Embed nextboot-cli into NextBoot.app and rebuild DMG
+        if: runner.os == 'macOS'
+        run: |
+          APP_VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          APP_PATH="target/${{ matrix.target }}/release/bundle/macos/NextBoot.app"
+          CLI_PATH="target/${{ matrix.target }}/release/nextboot-cli"
+          DMG_DIR="target/${{ matrix.target }}/release/bundle/dmg"
+          mkdir -p "$DMG_DIR"
+          cp "$CLI_PATH" "$APP_PATH/Contents/MacOS/nextboot-cli"
+          chmod +x "$APP_PATH/Contents/MacOS/nextboot-cli"
+          codesign --force --deep --sign - "$APP_PATH"
+
+          DMG_FILE="$DMG_DIR/NextBoot_${APP_VERSION}_x64.dmg"
+          STAGE_DIR=$(mktemp -d)
+          cp -R "$APP_PATH" "$STAGE_DIR/NextBoot.app"
+          ln -s /Applications "$STAGE_DIR/Applications"
+          rm -f "$DMG_FILE"
+          hdiutil create -volname "NextBoot" -srcfolder "$STAGE_DIR" -ov -format UDZO "$DMG_FILE"
+          rm -rf "$STAGE_DIR"
 
       - name: Upload Windows artifacts
         if: runner.os == 'Windows'
@@ -99,6 +136,15 @@ jobs:
             target/release/nextboot-cli
             target/release/bundle/deb/*.deb
 
+      - name: Upload macOS artifacts
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextboot-macos-x64
+          path: |
+            target/${{ matrix.target }}/release/nextboot-cli
+            target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+
   publish-release:
     name: Publish GitHub Release
     needs: build-desktop
@@ -117,13 +163,21 @@ jobs:
           mkdir -p dist-release
           find release-artifacts -type f | while IFS= read -r file; do
             base=$(basename "$file")
-            if [ "$base" = "nextboot.exe" ]; then
-              cp "$file" "dist-release/NextBoot-portable-windows-x64.exe"
-            elif [ "$base" = "nextboot-cli" ]; then
-              cp "$file" "dist-release/nextboot-cli-linux-x64"
-            else
-              cp "$file" "dist-release/$base"
-            fi
+            case "$file" in
+              */nextboot-macos-x64/nextboot-cli)
+                cp "$file" "dist-release/nextboot-cli-macos-x64"
+                ;;
+              */nextboot-ubuntu-x64/nextboot-cli)
+                cp "$file" "dist-release/nextboot-cli-linux-x64"
+                ;;
+              *)
+                if [ "$base" = "nextboot.exe" ]; then
+                  cp "$file" "dist-release/NextBoot-portable-windows-x64.exe"
+                else
+                  cp "$file" "dist-release/$base"
+                fi
+                ;;
+            esac
           done
           ls -lh dist-release
 
@@ -139,12 +193,13 @@ jobs:
 
             ## NextBoot ${{ github.ref_name }}
 
-            **跨平台 UEFI 多系统重启切换工具（Windows 10/11 & 20+ 主流 Linux 发行版）** — 专为远程控制多系统电脑打造，支持桌面 GUI 与同源 CLI，在系统内直接决定下一次重启目标或设为长期默认，告别自动重启掉回其他系统导致失联。
+            **跨平台 UEFI 多系统重启切换工具（Windows 10/11、20+ 主流 Linux 发行版与 macOS / OpenCore Hackintosh）** — 专为远程控制多系统电脑打造，支持桌面 GUI 与同源 CLI，在系统内直接决定下一次重启目标或设为长期默认，告别自动重启掉回其他系统导致失联。
 
             ### 核心特性亮点
             - **全新 Bento 精密触感桌面界面**：浅色默认 Bento 卡片 + 深邃曜石主状态卡，支持一键切换 **浅色 / 深色 Obsidian 主题**，内置实时搜索与分类筛选。
+            - **黑苹果 Hackintosh（OpenCore / Clover）双向无缝切换**：支持在 Windows / Linux 中自动探测 OpenCore (`LauncherOption = Disabled` / `MACEFI` 分区引导) 并一键切入 macOS；支持在 macOS 内读取 NVRAM `BootOrder` / `Boot0000..BootFFFF` 并通过管理员密码弹窗一键切换回 Windows / Linux。
             - **20+ 主流 Linux 发行版 UEFI 识别与专属图标**：支持 Ubuntu、Debian、Fedora、Arch Linux、Manjaro、Linux Mint、Pop!_OS、openSUSE、Kali、Rocky/Alma/CentOS/Red Hat、NixOS、Gentoo、Deepin/UOS、银河麒麟、EndeavourOS、SteamOS、Proxmox VE、Alpine、Void Linux 等。
-            - **应用内 GitHub Releases 自动更新**：启动时静默检测新版本，支持安全通道流式下载、实时进度条展示，以及 Windows 安装包自动拉起 / Linux `.deb` 一键更新。
+            - **应用内 GitHub Releases 自动更新**：启动时静默检测新版本，支持安全通道流式下载、实时进度条展示，以及 Windows 安装包自动拉起 / Linux `.deb` 一键更新 / macOS `.dmg` 自动下载打开。
 
             ### 界面演示与截图
 
@@ -169,6 +224,8 @@ jobs:
             | **Windows 命令行版** | `nextboot-cli.exe` | 在管理员终端运行（如 `nextboot-cli.exe next arch --reboot`） |
             | **Ubuntu / Debian 系** | `*.deb` | 执行 `sudo apt install ./NextBoot_*.deb`（同时安装桌面 GUI 与 `/usr/bin/nextboot-cli`） |
             | **Linux 独立命令行版** | `nextboot-cli-linux-x64` | `chmod +x` 后配合 `sudo` 使用，适合各发行版与 SSH 终端场景 |
+            | **macOS / 黑苹果 (x86_64)** | `NextBoot_*_x64.dmg` | 打开镜像将 `NextBoot.app` 拖入「应用程序」（内置 `nextboot-cli`），写入 NVRAM 时弹窗授权 |
+            | **macOS 独立命令行版** | `nextboot-cli-macos-x64` | `chmod +x` 后配合 `sudo` 使用（如 `sudo ./nextboot-cli-macos-x64 next windows --reboot`） |
 
             > 完整功能说明与排查文档请查看 [项目主页 README](https://github.com/zhengbaiyang/nextboot#readme)。
           files: dist-release/*

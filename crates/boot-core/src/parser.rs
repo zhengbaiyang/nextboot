@@ -6,11 +6,43 @@ use crate::BootError;
 
 pub const EFI_GLOBAL_VARIABLE_GUID_WINDOWS: &str = "{8BE4DF61-93CA-11D2-AA0D-00E098032B8C}";
 pub const EFI_GLOBAL_VARIABLE_GUID_LINUX: &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
+pub const EFI_GLOBAL_VARIABLE_GUID_UPPER: &str = "8BE4DF61-93CA-11D2-AA0D-00E098032B8C";
+
+pub const OPENCORE_VENDOR_GUID_WINDOWS: &str = "{4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102}";
+pub const OPENCORE_VENDOR_GUID_LINUX: &str = "4d1fda02-38c7-4a6a-9cc6-4bcca8b30102";
+pub const OPENCORE_VENDOR_GUID_UPPER: &str = "4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102";
+
+pub const APPLE_BOOT_GUID_WINDOWS: &str = "{7C436110-AB2A-4BBB-A880-FE41995C9F82}";
+pub const APPLE_BOOT_GUID_LINUX: &str = "7c436110-ab2a-4bbb-a880-fe41995c9f82";
+pub const APPLE_BOOT_GUID_UPPER: &str = "7C436110-AB2A-4BBB-A880-FE41995C9F82";
+
+pub const APPLE_APFS_VOLUME_PATH_GUID: &str = "BE74FCF7-0B7C-49F3-9147-01F4042E6842";
 
 pub const LOAD_OPTION_ACTIVE: u32 = 0x0000_0001;
 pub const LOAD_OPTION_HIDDEN: u32 = 0x0000_0008;
 pub const LOAD_OPTION_CATEGORY_MASK: u32 = 0x0000_1F00;
 pub const LOAD_OPTION_CATEGORY_APP: u32 = 0x0000_0100;
+
+/// Format a 16-byte mixed-endian EFI GUID into uppercase `XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX`.
+pub fn format_efi_guid(bytes: &[u8]) -> Option<String> {
+    if bytes.len() != 16 {
+        return None;
+    }
+    let data1 = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let data2 = u16::from_le_bytes([bytes[4], bytes[5]]);
+    let data3 = u16::from_le_bytes([bytes[6], bytes[7]]);
+    Some(format!(
+        "{data1:08X}-{data2:04X}-{data3:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15]
+    ))
+}
 
 /// Summary of EFI Device Path nodes attached to a boot entry.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -22,6 +54,10 @@ pub struct DevicePathSummary {
     pub has_cdrom: bool,
     pub has_firmware_volume: bool,
     pub has_bbs_legacy: bool,
+    pub partition_guid: Option<String>,
+    pub partition_number: Option<u32>,
+    pub has_apple_apfs: bool,
+    pub raw_device_path: Vec<u8>,
 }
 
 /// Parsed fields of a UEFI `BootXXXX` (`EFI_LOAD_OPTION`) variable.
@@ -75,7 +111,7 @@ pub fn encode_u16_le(id: u16) -> [u8; 2] {
 
 /// Parse `BootOrder` (packed array of little-endian `u16` boot IDs).
 pub fn parse_boot_order(bytes: &[u8]) -> Result<Vec<u16>, BootError> {
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err(BootError::ParseError(format!(
             "BootOrder byte length must be even, got {}",
             bytes.len()
@@ -137,7 +173,9 @@ pub fn parse_load_option(bytes: &[u8]) -> Result<ParsedLoadOption, BootError> {
         .saturating_add(file_path_list_len)
         .min(bytes.len());
     let device_path = if offset < dp_end {
-        parse_device_path_list(&bytes[offset..dp_end])
+        let mut dp = parse_device_path_list(&bytes[offset..dp_end]);
+        dp.raw_device_path = bytes[offset..dp_end].to_vec();
+        dp
     } else {
         DevicePathSummary::default()
     };
@@ -182,10 +220,26 @@ fn parse_device_path_list(mut slice: &[u8]) -> DevicePathSummary {
             (0x04, 0x01) => {
                 // Hard Drive (GPT/MBR partition)
                 summary.has_hard_drive = true;
+                if payload.len() >= 38 {
+                    summary.partition_number = Some(u32::from_le_bytes([
+                        payload[0], payload[1], payload[2], payload[3],
+                    ]));
+                    if payload[36] == 0x02 && payload[37] == 0x02 {
+                        summary.partition_guid = format_efi_guid(&payload[20..36]);
+                    }
+                }
             }
             (0x04, 0x02) => {
                 // CD-ROM
                 summary.has_cdrom = true;
+            }
+            (0x04, 0x03)
+                if payload.len() >= 16
+                    && format_efi_guid(&payload[0..16]).as_deref()
+                        == Some(APPLE_APFS_VOLUME_PATH_GUID) =>
+            {
+                // Vendor-Defined Media Device Path (Apple APFS volume path)
+                summary.has_apple_apfs = true;
             }
             (0x04, 0x04) => {
                 // File Path Media Device Path (UTF-16LE string)
@@ -302,5 +356,88 @@ mod tests {
         assert_eq!(parse_boot_id("0x1b").unwrap(), 0x001B);
         assert_eq!(format_boot_id(0x000A), "000A");
         assert!(parse_boot_id("ZZZZ").is_err());
+    }
+
+    fn hd_gpt_node(part_num: u32, guid_le_bytes: [u8; 16]) -> Vec<u8> {
+        let mut node = vec![0x04, 0x01, 42, 0x00];
+        node.extend_from_slice(&part_num.to_le_bytes());
+        node.extend_from_slice(&2048u64.to_le_bytes()); // partition start
+        node.extend_from_slice(&102400u64.to_le_bytes()); // partition size
+        node.extend_from_slice(&guid_le_bytes);
+        node.push(0x02); // GPT
+        node.push(0x02); // GUID signature
+        node
+    }
+
+    fn ven_media_node(guid_le_bytes: [u8; 16], extra: &[u8]) -> Vec<u8> {
+        let len = (4 + 16 + extra.len()) as u16;
+        let mut node = vec![0x04, 0x03];
+        node.extend_from_slice(&len.to_le_bytes());
+        node.extend_from_slice(&guid_le_bytes);
+        node.extend_from_slice(extra);
+        node
+    }
+
+    #[test]
+    fn format_efi_guid_mixed_endian() {
+        // BAAE65EF-A4D2-499F-9A2B-2BBB7891D453
+        let apfs_part = [
+            0xEF, 0x65, 0xAE, 0xBA, 0xD2, 0xA4, 0x9F, 0x49, 0x9A, 0x2B, 0x2B, 0xBB, 0x78, 0x91,
+            0xD4, 0x53,
+        ];
+        assert_eq!(
+            format_efi_guid(&apfs_part).as_deref(),
+            Some("BAAE65EF-A4D2-499F-9A2B-2BBB7891D453")
+        );
+        assert_eq!(format_efi_guid(&[0u8; 15]), None);
+    }
+
+    #[test]
+    fn parses_apple_apfs_and_gpt_guid_load_options() {
+        // Boot0080: Macintosh HD -> HD(2,GPT,BAAE65EF-...) + VenMedia(BE74FCF7-...) + boot.efi
+        let mac_hd_guid = [
+            0xEF, 0x65, 0xAE, 0xBA, 0xD2, 0xA4, 0x9F, 0x49, 0x9A, 0x2B, 0x2B, 0xBB, 0x78, 0x91,
+            0xD4, 0x53,
+        ];
+        let apfs_ven_guid = [
+            0xF7, 0xFC, 0x74, 0xBE, 0x7C, 0x0B, 0xF3, 0x49, 0x91, 0x47, 0x01, 0xF4, 0x04, 0x2E,
+            0x68, 0x42,
+        ];
+        let hd2 = hd_gpt_node(2, mac_hd_guid);
+        let ven = ven_media_node(apfs_ven_guid, &[0x01, 0x02, 0x03, 0x04]);
+        let fp = file_path_node("\\7A9C1234-1111-2222-3333-444455556666\\System\\Library\\CoreServices\\boot.efi");
+        let raw_mac = build_load_option(LOAD_OPTION_ACTIVE, "Macintosh HD", &[hd2, ven, fp]);
+
+        let parsed_mac = parse_load_option(&raw_mac).expect("valid macOS load option");
+        assert!(parsed_mac.device_path.has_hard_drive);
+        assert!(parsed_mac.device_path.has_apple_apfs);
+        assert_eq!(parsed_mac.device_path.partition_number, Some(2));
+        assert_eq!(
+            parsed_mac.device_path.partition_guid.as_deref(),
+            Some("BAAE65EF-A4D2-499F-9A2B-2BBB7891D453")
+        );
+        assert!(!parsed_mac.device_path.raw_device_path.is_empty());
+
+        // HD(4,GPT,9FFBF480-6F01-47AD-9ED7-F1A60FC9F0A3,...) for MACEFI OpenCore ESP
+        let macefi_guid = [
+            0x80, 0xF4, 0xFB, 0x9F, 0x01, 0x6F, 0xAD, 0x47, 0x9E, 0xD7, 0xF1, 0xA6, 0x0F, 0xC9,
+            0xF0, 0xA3,
+        ];
+        let hd4 = hd_gpt_node(4, macefi_guid);
+        let fp_boot = file_path_node("\\EFI\\BOOT\\BOOTx64.efi");
+        let raw_oc = build_load_option(LOAD_OPTION_ACTIVE, "UEFI OS", &[hd4, fp_boot]);
+
+        let parsed_oc = parse_load_option(&raw_oc).expect("valid MACEFI load option");
+        assert!(parsed_oc.device_path.has_hard_drive);
+        assert!(!parsed_oc.device_path.has_apple_apfs);
+        assert_eq!(parsed_oc.device_path.partition_number, Some(4));
+        assert_eq!(
+            parsed_oc.device_path.partition_guid.as_deref(),
+            Some("9FFBF480-6F01-47AD-9ED7-F1A60FC9F0A3")
+        );
+        assert_eq!(
+            parsed_oc.device_path.file_path.as_deref(),
+            Some("\\EFI\\BOOT\\BOOTx64.efi")
+        );
     }
 }

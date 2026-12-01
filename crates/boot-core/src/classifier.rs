@@ -115,8 +115,19 @@ pub fn classify_load_option(parsed: &ParsedLoadOption) -> EntryClassification {
         || desc_lower.contains("cdrom")
         || desc_lower.contains("dvd");
 
+    let is_oc_efi_tool = desc_lower.contains("reset nvram")
+        || desc_lower.contains("resetnvram")
+        || desc_lower.contains("cleannvram")
+        || desc_lower.contains("openshell")
+        || desc_lower.contains("nullmothsafe")
+        || path_lower.contains("resetnvram")
+        || path_lower.contains("cleannvram")
+        || path_lower.contains("openshell")
+        || path_lower.contains("nullmothsafe");
+
     let is_firmware_tool = parsed.is_category_app
         || parsed.device_path.has_firmware_volume
+        || is_oc_efi_tool
         || desc_lower.contains("efi shell")
         || desc_lower.contains("uefi shell")
         || desc_lower.contains("bios setup")
@@ -124,8 +135,21 @@ pub fn classify_load_option(parsed: &ParsedLoadOption) -> EntryClassification {
         || desc_lower.contains("diagnostic")
         || desc_lower.contains("setup utility");
 
-    let can_be_local_os =
-        !is_usb && !is_optical && !parsed.is_category_app && !parsed.device_path.has_firmware_volume;
+    let can_be_local_os = !is_usb
+        && !is_optical
+        && !is_oc_efi_tool
+        && !parsed.is_category_app
+        && !parsed.device_path.has_firmware_volume;
+
+    let is_macos_recovery = path_lower.contains("com.apple.recovery.boot")
+        || ((desc_lower.contains("recovery") || path_lower.contains("recovery"))
+            && (parsed.device_path.has_apple_apfs
+                || desc_lower.contains("macos")
+                || desc_lower.contains("mac os")
+                || desc_lower.contains("os x")
+                || desc_lower.contains("apple")
+                || path_lower.contains("\\efi\\apple\\")
+                || path_lower.contains("\\system\\library\\coreservices\\boot.efi")));
 
     // Specific OS detection (ordered so derivatives match before parent distros)
     let detected_os: Option<(OsKind, &'static str)> = if !can_be_local_os {
@@ -137,15 +161,27 @@ pub fn classify_load_option(parsed: &ParsedLoadOption) -> EntryClassification {
         || desc_lower.starts_with("windows ")
     {
         Some((OsKind::Windows, "Windows"))
-    } else if path_lower.contains("\\system\\library\\coreservices\\boot.efi")
-        || path_lower.contains("\\efi\\oc\\opencore.efi")
+    } else if is_macos_recovery {
+        Some((OsKind::MacOs, "macOS Recovery"))
+    } else if path_lower.contains("\\efi\\oc\\")
+        || desc_lower.contains("opencore")
+        || desc_lower.contains("macefi")
+        || desc_lower.contains("mac efi")
+    {
+        Some((OsKind::MacOs, "macOS (OpenCore)"))
+    } else if path_lower.contains("\\efi\\clover\\") || desc_lower.contains("clover") {
+        Some((OsKind::MacOs, "macOS (Clover)"))
+    } else if parsed.device_path.has_apple_apfs
+        || path_lower.contains("\\system\\library\\coreservices\\boot.efi")
         || path_lower.contains("\\efi\\apple\\")
-        || path_lower.contains("\\efi\\clover\\")
+        || path_lower.contains("\\com.apple.boot.")
         || desc_lower.contains("macos")
         || desc_lower.contains("mac os")
         || desc_lower.contains("os x")
-        || desc_lower.contains("opencore")
-        || desc_lower.contains("clover")
+        || desc_lower.contains("macintosh")
+        || desc_lower.contains("hackintosh")
+        || desc_lower.contains("黑苹果")
+        || has_token(&desc_lower, "osx")
     {
         Some((OsKind::MacOs, "macOS"))
     } else if path_lower.contains("\\efi\\linuxmint")
@@ -307,13 +343,25 @@ pub fn classify_load_option(parsed: &ParsedLoadOption) -> EntryClassification {
     };
 
     let os_label = os_label_str.to_string();
-    let is_primary_os = !parsed.hidden && parsed.active && os_kind.is_os();
+    let is_recovery = os_label == "macOS Recovery";
+    let is_primary_os = !parsed.hidden && parsed.active && os_kind.is_os() && !is_recovery;
 
     let display_name = if desc.is_empty() || desc_lower == os_label.to_lowercase() {
         os_label.clone()
     } else {
         match os_kind {
             OsKind::Windows if desc_lower == "windows boot manager" => "Windows".to_string(),
+            OsKind::MacOs
+                if os_label == "macOS (OpenCore)"
+                    && (desc_lower == "opencore"
+                        || desc_lower == "macefi"
+                        || desc_lower == "mac efi") =>
+            {
+                "macOS (OpenCore)".to_string()
+            }
+            OsKind::MacOs if os_label == "macOS (Clover)" && desc_lower == "clover" => {
+                "macOS (Clover)".to_string()
+            }
             OsKind::Arch if desc_lower == "arch" => "Arch Linux".to_string(),
             OsKind::Kali if desc_lower == "kali" => "Kali Linux".to_string(),
             OsKind::Alpine if desc_lower == "alpine" => "Alpine Linux".to_string(),
@@ -347,6 +395,9 @@ pub fn classify_load_option(parsed: &ParsedLoadOption) -> EntryClassification {
         OsKind::Firmware => Some("这是主板固件或 UEFI Shell 工具，不会进入操作系统。".to_string()),
         OsKind::Unknown => {
             Some("未能识别为常见操作系统，切换前请核对 EFI 路径以防远控失联。".to_string())
+        }
+        OsKind::MacOs if is_recovery => {
+            Some("这是 macOS 恢复模式 (Recovery) 启动项，通常仅用于系统修复或重装。".to_string())
         }
         _ if !parsed.active => {
             Some("该启动项在 UEFI 中处于未激活状态 (Inactive)。".to_string())
@@ -640,18 +691,86 @@ mod tests {
     }
 
     #[test]
-    fn classifies_macos_entries() {
+    fn classifies_macos_and_hackintosh_entries() {
         let apple = make_hd_option("macOS", "\\System\\Library\\CoreServices\\boot.efi");
         let apple_cls = classify_load_option(&apple);
         assert_eq!(apple_cls.os_kind, OsKind::MacOs);
         assert_eq!(apple_cls.os_label, "macOS");
         assert!(apple_cls.is_primary_os);
 
+        let apfs_mac = ParsedLoadOption {
+            attributes: LOAD_OPTION_ACTIVE,
+            active: true,
+            hidden: false,
+            is_category_app: false,
+            description: "Macintosh HD".to_string(),
+            device_path: DevicePathSummary {
+                file_path: Some("\\System\\Library\\CoreServices\\boot.efi".to_string()),
+                has_hard_drive: true,
+                has_apple_apfs: true,
+                ..Default::default()
+            },
+        };
+        let apfs_cls = classify_load_option(&apfs_mac);
+        assert_eq!(apfs_cls.os_kind, OsKind::MacOs);
+        assert_eq!(apfs_cls.os_label, "macOS");
+        assert_eq!(apfs_cls.display_name, "Macintosh HD");
+        assert!(apfs_cls.is_primary_os);
+
         let oc = make_hd_option("OpenCore", "\\EFI\\OC\\OpenCore.efi");
         let oc_cls = classify_load_option(&oc);
         assert_eq!(oc_cls.os_kind, OsKind::MacOs);
-        assert_eq!(oc_cls.os_label, "macOS");
+        assert_eq!(oc_cls.os_label, "macOS (OpenCore)");
+        assert_eq!(oc_cls.display_name, "macOS (OpenCore)");
         assert!(oc_cls.is_primary_os);
+
+        let clover = make_hd_option("Clover", "\\EFI\\CLOVER\\CLOVERX64.efi");
+        let clover_cls = classify_load_option(&clover);
+        assert_eq!(clover_cls.os_kind, OsKind::MacOs);
+        assert_eq!(clover_cls.os_label, "macOS (Clover)");
+        assert_eq!(clover_cls.display_name, "macOS (Clover)");
+        assert!(clover_cls.is_primary_os);
+
+        let hack = make_hd_option("黑苹果 OSX", "\\EFI\\BOOT\\BOOTx64.efi");
+        let hack_cls = classify_load_option(&hack);
+        assert_eq!(hack_cls.os_kind, OsKind::MacOs);
+        assert_eq!(hack_cls.os_label, "macOS");
+        assert!(hack_cls.is_primary_os);
+
+        let recovery = ParsedLoadOption {
+            attributes: LOAD_OPTION_ACTIVE,
+            active: true,
+            hidden: false,
+            is_category_app: false,
+            description: "Recovery".to_string(),
+            device_path: DevicePathSummary {
+                file_path: Some("\\com.apple.recovery.boot\\boot.efi".to_string()),
+                has_hard_drive: true,
+                has_apple_apfs: true,
+                ..Default::default()
+            },
+        };
+        let rec_cls = classify_load_option(&recovery);
+        assert_eq!(rec_cls.os_kind, OsKind::MacOs);
+        assert_eq!(rec_cls.os_label, "macOS Recovery");
+        assert!(!rec_cls.is_primary_os);
+        assert!(rec_cls.risk_warning.is_some());
+    }
+
+    #[test]
+    fn classifies_opencore_tools_as_firmware() {
+        for (desc, path) in [
+            ("Reset NVRAM", "\\EFI\\OC\\Drivers\\ResetNvramEntry.efi"),
+            ("CleanNvram", "\\EFI\\OC\\Tools\\CleanNvram.efi"),
+            ("OpenShell", "\\EFI\\OC\\Tools\\OpenShell.efi"),
+            ("NullMothSafe", "\\EFI\\OC\\Tools\\NullMothSafe.efi"),
+        ] {
+            let opt = make_hd_option(desc, path);
+            let cls = classify_load_option(&opt);
+            assert_eq!(cls.os_kind, OsKind::Firmware, "desc={desc}");
+            assert!(!cls.is_primary_os, "desc={desc}");
+            assert!(cls.risk_warning.is_some(), "desc={desc}");
+        }
     }
 
     #[test]

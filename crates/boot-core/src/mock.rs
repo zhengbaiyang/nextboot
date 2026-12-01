@@ -2,7 +2,9 @@
 
 use crate::classifier::OsKind;
 use crate::parser::format_boot_id;
-use crate::{BootBackend, BootEntry, BootError, BootState, FirmwareType, RebootOptions};
+use crate::{
+    BootBackend, BootEntry, BootError, BootState, BootloaderInfo, FirmwareType, RebootOptions,
+};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -69,9 +71,11 @@ impl MockBootBackend {
         }
 
         // Default realistic multi-OS scenario showcasing Ubuntu, Windows, Arch Linux, Deepin/UOS,
-        // plus non-primary advanced entries (PXE & Built-in EFI Shell).
+        // macOS (OpenCore), plus non-primary advanced entries (PXE & Built-in EFI Shell).
         let boot_current = if cfg!(target_os = "windows") {
             Some(0x0002)
+        } else if cfg!(target_os = "macos") {
+            Some(0x0007)
         } else {
             Some(0x0001)
         };
@@ -80,7 +84,7 @@ impl MockBootBackend {
             firmware: FirmwareType::Uefi,
             boot_current,
             boot_next: None,
-            boot_order: vec![0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006],
+            boot_order: vec![0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0007],
             entries: vec![
                 MockRawEntry {
                     id: 0x0001,
@@ -152,6 +156,17 @@ impl MockBootBackend {
                         "这是主板固件或 UEFI Shell 工具，不会进入操作系统。".to_string(),
                     ),
                 },
+                MockRawEntry {
+                    id: 0x0007,
+                    description: "OpenCore".to_string(),
+                    display_name: "macOS (OpenCore)".to_string(),
+                    efi_path: Some("\\EFI\\OC\\OpenCore.efi".to_string()),
+                    os_kind: OsKind::MacOs,
+                    os_label: "macOS (OpenCore)".to_string(),
+                    active: true,
+                    is_primary_os: true,
+                    risk_warning: None,
+                },
             ],
         }
     }
@@ -191,6 +206,7 @@ impl BootBackend for MockBootBackend {
                 default_boot: None,
                 boot_order: vec![],
                 entries: vec![],
+                bootloader: None,
             });
         }
 
@@ -231,6 +247,13 @@ impl BootBackend for MockBootBackend {
             default_boot: default_boot.map(format_boot_id),
             boot_order: state.boot_order.iter().copied().map(format_boot_id).collect(),
             entries,
+            bootloader: Some(BootloaderInfo {
+                kind: "opencore".to_string(),
+                version: Some("REL-109-2026-10-21".to_string()),
+                active_runtime: cfg!(target_os = "macos"),
+                boot_var_routing: Some(true),
+                efi_location: Some("\\EFI\\OC\\OpenCore.efi".to_string()),
+            }),
         })
     }
 

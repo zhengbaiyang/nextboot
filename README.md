@@ -4,19 +4,19 @@
   <br /><br />
 
   [![Latest Release](https://img.shields.io/github/v/release/zhengbaiyang/nextboot?style=flat-square&logo=github&color=2952FF&label=最新版本)](https://github.com/zhengbaiyang/nextboot/releases/latest)
-  [![Build & Test](https://img.shields.io/github/actions/workflow/status/zhengbaiyang/nextboot/build.yml?branch=main&style=flat-square&logo=githubactions&label=双端构建)](https://github.com/zhengbaiyang/nextboot/actions)
-  [![Platforms](https://img.shields.io/badge/支持平台-Windows%2010%2F11%20%7C%2020%2B%20Linux%20发行版-0e1116?style=flat-square)](#支持-20-主流-linux-发行版识别)
+  [![Build & Test](https://img.shields.io/github/actions/workflow/status/zhengbaiyang/nextboot/build.yml?branch=main&style=flat-square&logo=githubactions&label=三端构建)](https://github.com/zhengbaiyang/nextboot/actions)
+  [![Platforms](https://img.shields.io/badge/支持平台-Windows%2010%2F11%20%7C%2020%2B%20Linux%20%7C%20macOS%20(Hackintosh)-0e1116?style=flat-square)](#支持-20-主流-linux-与-macos-hackintosh-识别)
   [![Stack](https://img.shields.io/badge/技术栈-Rust%20%2B%20Tauri%20v2-10b981?style=flat-square&logo=rust)](#工作原理与架构)
   [![License](https://img.shields.io/github/license/zhengbaiyang/nextboot?style=flat-square&color=6366f1&label=协议)](LICENSE)
 
   <p>
-    <strong>在系统内直接决定下一次重启进入 Windows 或任意 Linux 发行版，告别远控重启失联。</strong>
+    <strong>在系统内直接决定下一次重启进入 Windows、任意 Linux 发行版或 macOS (Hackintosh OpenCore / Clover)，告别远控重启失联。</strong>
   </p>
 
   <p>
     <a href="#界面演示">界面演示</a> ·
     <a href="#v02-核心升级亮点">v0.2 亮点</a> ·
-    <a href="#支持-20-主流-linux-发行版识别">发行版支持</a> ·
+    <a href="#支持-20-主流-linux-与-macos-hackintosh-识别">系统支持</a> ·
     <a href="#应用内自动更新">自动更新</a> ·
     <a href="#下载与安装">下载安装</a> ·
     <a href="#命令行cli用法">CLI 用法</a> ·
@@ -82,14 +82,17 @@
    - 内置启动项实时搜索框、快速分类筛选胶囊（`全部` / `操作系统` / `高级项`）与触感 Toggle 开关。
 2. **20+ 主流 Linux 发行版 UEFI 识别与专属矢量图标**
    - `boot-core` 分类引擎全面升级至 29 种 `OsKind` 类型与中文/标准 `os_label`，自动从 EFI 路径与启动描述中精准识别常见发行版，CLI 与 GUI 均支持按发行版名称快速检索与切换。
-3. **内置 GitHub Releases 应用内自动更新**
-   - 自动对接 `github.com/zhengbaiyang/nextboot/releases/latest`，支持启动时静默检查、版本日志预览、白名单域名安全校验、流式实时下载进度条，以及 Windows 安装包自动拉起 / Linux `.deb` `pkexec apt-get install` 一键更新。
+3. **黑苹果 (Hackintosh) 双向切换与 OpenCore / Clover 自动探测**
+   - 原生支持 **Windows / Linux ↔ macOS (x86_64 Hackintosh)** 双向 UEFI 引导切换：支持 OpenCore `RequestBootVarRouting = true` 与 `/usr/sbin/nvram` + `osascript` / `shutdown` 重启流程。
+   - 即使 OpenCore 配置了 `LauncherOption = Disabled`（未向主板注册独立 `BootXXXX`），NextBoot 也能自动扫描本机 EFI 分区（含独立 `MACEFI` 分区的 `\EFI\BOOT\BOOTX64.EFI` / `\EFI\OC\OpenCore.efi` / `\EFI\CLOVER\CLOVERX64.efi`），按 GPT 分区 GUID 合成可引导路径并安全切换。
+4. **内置 GitHub Releases 应用内自动更新**
+   - 自动对接 `github.com/zhengbaiyang/nextboot/releases/latest`，支持启动时静默检查、版本日志预览、白名单域名安全校验、流式实时下载进度条，以及 Windows 安装包自动拉起 / Linux `.deb` `pkexec apt-get install` 一键更新 / macOS `.dmg` 下载。
 
 ---
 
-## 支持 20+ 主流 Linux 发行版识别
+## 支持 20+ 主流 Linux 与 macOS (Hackintosh) 识别
 
-`boot-core` 通过 UEFI `EFI_LOAD_OPTION` 路径（如 `\EFI\arch\grubx64.efi`、`\EFI\deepin\shimx64.efi`）与启动项描述自动识别并匹配专属 SVG 图标与系统标签：
+`boot-core` 通过 UEFI `EFI_LOAD_OPTION` 路径（如 `\EFI\arch\grubx64.efi`、`\EFI\deepin\shimx64.efi`、`\EFI\OC\OpenCore.efi`）与分区 EFI 特征自动识别并匹配专属 SVG 图标与系统标签：
 
 | 分类 | 支持识别的系统与发行版 |
 | :--- | :--- |
@@ -97,7 +100,8 @@
 | **企业级与红帽系** | **Red Hat (RHEL)** · **Rocky Linux** · **AlmaLinux** · **CentOS** |
 | **国产桌面发行版** | **Deepin / UOS (统信)** · **银河麒麟 (Kylin / OpenKylin)** |
 | **极客 / 游戏 / 虚拟化发行版** | **NixOS** · **Gentoo** · **EndeavourOS / CachyOS / Garuda** · **Zorin OS** · **elementary OS** · **SteamOS / Bazzite** · **Proxmox VE** · **Alpine Linux** · **Void Linux** |
-| **通用引导与其他系统** | **Windows** · **macOS** · 通用 **Linux**（GRUB / systemd-boot / rEFInd / Solus / MX Linux / Nobara / Slackware） |
+| **黑苹果 / macOS** | **macOS (OpenCore)** · **macOS (Clover)** · **macOS** · **macOS Recovery**（支持 `LauncherOption = Disabled` 下的 `MACEFI` / `\EFI\BOOT\BOOTX64.EFI` GPT GUID 自动探测） |
+| **通用引导与其他系统** | **Windows** · 通用 **Linux**（GRUB / systemd-boot / rEFInd / Solus / MX Linux / Nobara / Slackware） |
 | **智能隔离的高级风险项** | **网络启动 (PXE / HTTP)** · **USB 设备** · **光驱设备** · **主板固件 / UEFI Shell**（默认隐藏，展开后带醒目风险提醒） |
 
 ---
@@ -114,16 +118,17 @@
 
 ## 为什么需要 NextBoot？
 
-当你的工作电脑安装了 **Windows + Linux 多系统**，又经常通过 **RustDesk / ToDesk / 向日葵 / RDP / SSH** 远程操作时：
+当你的工作电脑安装了 **Windows + Linux + macOS (Hackintosh) 多系统**，又经常通过 **RustDesk / ToDesk / 向日葵 / RDP / SSH** 远程操作时：
 
 | 常见痛点 | NextBoot 的解决方案 |
 | :--- | :--- |
-| 远控重启时无法在主板 / GRUB 启动菜单按键选系统 | 在当前系统内直接指定下一次重启进入目标系统（写入 UEFI `BootNext`） |
-| 切到 Windows 后，系统更新或意外重启又自动掉回 Linux | 支持一键「**设为长期默认**」（置顶 UEFI `BootOrder`），多次重启仍稳稳进目标系统 |
-| 远控点击重启时，Windows 被未保存的记事本/后台程序卡在关机界面 | 重启确认框内置「**强制重启**」开关（Windows 强制关闭阻塞程序 / Linux 忽略 systemd 抑制锁） |
-| 跨系统修改对方磁盘分区的 GRUB 配置容易出错甚至损坏文件系统 | 直接读写主板 **UEFI NVRAM**，各系统互不触碰对方磁盘分区，零侵入 |
+| 远控重启时无法在主板 / GRUB / OpenCore 菜单按键选系统 | 在当前系统内直接指定下一次重启进入目标系统（写入 UEFI `BootNext`） |
+| 切到 Windows 后，系统更新或意外重启又自动掉回 Linux / macOS | 支持一键「**设为长期默认**」（置顶 UEFI `BootOrder`），多次重启仍稳稳进目标系统 |
+| 远控点击重启时，后台未保存程序或抑制锁卡住关机界面 | 重启确认框内置「**强制重启**」开关（Windows 强制关闭阻塞程序 / Linux 忽略 systemd 抑制锁 / macOS 强制立即重启） |
+| OpenCore 开启 `LauncherOption = Disabled` 后主板列表找不到黑苹果项 | 自动探测独立 `MACEFI` 等 FAT32 ESP 分区（`\EFI\BOOT\BOOTX64.EFI` / `\EFI\OC\OpenCore.efi`），按 GPT 分区 GUID 合成或匹配启动项 |
+| 跨系统修改对方磁盘分区的 GRUB / OpenCore 配置容易出错 | 直接读写主板 **UEFI NVRAM**（macOS 下配合 `RequestBootVarRouting = true` 路由），各系统互不触碰对方系统分区 |
 | 主板 UEFI 列表混杂 PXE 网卡、U 盘、EFI Shell，误点会导致远程失联 | 智能解析 UEFI Device Path，默认仅展示操作系统项，并对非系统项给出醒目警告 |
-| 后台常驻服务占资源，或 Linux Wayland 下无法直接用 root 启动 GUI | **按需打开、用完即关**：Windows 嵌入 UAC 清单；Linux GUI 普通用户运行，仅写入/重启时 `pkexec` 单次授权 |
+| 后台常驻服务占资源，或 Linux Wayland 下无法直接用 root 启动 GUI | **按需打开、用完即关**：Windows 嵌入 UAC 清单；Linux GUI 普通用户运行，仅写入/重启时 `pkexec` 单次授权；macOS 按需提权写入 NVRAM |
 
 ---
 
@@ -138,26 +143,29 @@
 | **Windows 10 / 11 (命令行版)** | `nextboot-cli.exe` | 适合脚本调用，请在管理员终端运行 |
 | **Ubuntu / Debian 系 (桌面+CLI)** | `NextBoot_*_amd64.deb` | 执行 `sudo apt install ./NextBoot_*_amd64.deb`，同时安装桌面图标与 `/usr/bin/nextboot-cli` |
 | **Linux (独立命令行版)** | `nextboot-cli-linux-x64` | `chmod +x` 后配合 `sudo` 运行，适用于 Arch / Fedora / Deepin / SSH 等任意 UEFI Linux 环境 |
+| **macOS / 黑苹果 (x64 桌面版)** | `NextBoot_*_x64.dmg` | 适用于 Intel x86_64 黑苹果 (OpenCore / Clover)，拖入「应用程序」后运行 |
+| **macOS / 黑苹果 (独立命令行版)** | `nextboot-cli-macos-x64` | `chmod +x` 后配合 `sudo` 运行，通过 `/usr/sbin/nvram` 读写 OpenCore 引导变量 |
 
-> **前提要求**：目标电脑需工作在 **UEFI 引导模式**。NextBoot 启动时会自动检测固件环境，若为传统 Legacy BIOS (MBR) 会给出明确提示。
+> **前提要求**：目标电脑需工作在 **UEFI 引导模式**（黑苹果需为 x86_64 OpenCore / Clover 并启用 NVRAM 写入）。NextBoot 启动时会自动检测固件环境，若为传统 Legacy BIOS (MBR) 会给出明确提示。
 
 ---
 
 ## 命令行（CLI）用法
 
-除了桌面图形界面，NextBoot 还内置同源命令行工具 `nextboot-cli`，支持按 `BootXXXX` 编号、启动项描述或发行版标签（`windows` / `ubuntu` / `arch` / `deepin` / `fedora` 等）快速切换：
+除了桌面图形界面，NextBoot 还内置同源命令行工具 `nextboot-cli`，支持按 `BootXXXX` 编号、启动项描述或关键词（`windows` / `ubuntu` / `arch` / `deepin` / `opencore` / `黑苹果` 等）快速切换：
 
 ```bash
-# 查看当前运行系统、长期默认与下次指定状态
+# 查看当前运行系统、长期默认、下次指定与 OpenCore/Clover 探测状态
 nextboot-cli status
 
 # 列出启动项（含「系统类型」列，默认过滤 PXE/U盘/固件；加 --all 查看主板全部 UEFI 项）
 nextboot-cli list
 nextboot-cli list --all
 
-# 设置「仅下一次重启」进入目标系统（支持编号 0003 或关键词 windows / ubuntu / arch / deepin）
+# 设置「仅下一次重启」进入目标系统（支持编号 0003 或关键词 windows / arch / opencore / 黑苹果）
 sudo nextboot-cli next arch
-sudo nextboot-cli next deepin
+sudo nextboot-cli next opencore
+sudo nextboot-cli next 黑苹果 --reboot
 
 # 设置下次重启进入 Windows 并立即重启（加 --force 忽略未保存程序/阻止关机锁）
 sudo nextboot-cli next windows --reboot
@@ -170,7 +178,7 @@ sudo nextboot-cli clear-next
 sudo nextboot-cli default windows
 sudo nextboot-cli default windows --reboot
 
-# 安全体验：所有命令均支持 --mock（内置 Ubuntu/Windows/Arch/Deepin/PXE/EFI Shell 模拟数据）与 --json 输出
+# 安全体验：所有命令均支持 --mock（含模拟数据）与 --json 输出
 nextboot-cli --mock status
 nextboot-cli --mock list --all
 nextboot-cli --mock list --json
@@ -180,7 +188,7 @@ nextboot-cli --mock list --json
 
 ## 工作原理与架构
 
-NextBoot 在 Windows 与 Linux 两端共享同一套纯 Rust 编写的 UEFI `EFI_LOAD_OPTION` 二进制解析与多发行版分类引擎（`boot-core`）：
+NextBoot 在 Windows、Linux 与 macOS (x86_64 Hackintosh) 三端共享同一套纯 Rust 编写的 UEFI `EFI_LOAD_OPTION` 二进制解析、EFI 分区自动探测与多发行版分类引擎（`boot-core`）：
 
 ```mermaid
 flowchart LR
@@ -192,10 +200,12 @@ flowchart LR
     Core -->|Linux 读取| EfiRead["/sys/firmware/efi/efivars (普通用户只读)"]
     UI -->|Linux 写入 / 重启| Pkexec["pkexec nextboot-cli (单次密码授权)"]
     Pkexec --> EfiWrite["/sys/firmware/efi/efivars (解除 immutable) + systemctl reboot"]
+    Core -->|macOS 读取 / 写入| MacNvram["/usr/sbin/nvram + osascript / shutdown<br/>(OpenCore RequestBootVarRouting)"]
 
     WinAPI --> NVRAM[("主板 UEFI NVRAM<br/>BootCurrent / BootOrder / BootNext")]
     EfiRead --> NVRAM
     EfiWrite --> NVRAM
+    MacNvram --> NVRAM
 ```
 
 ### 工程目录结构
@@ -261,13 +271,22 @@ npm run tauri build
 
 1. **提示当前电脑不是 UEFI 引导模式**
    - Windows 下按 `Win + R` 输入 `msinfo32`，查看「BIOS 模式」是否为 `UEFI`；
-   - Linux 下检查 `/sys/firmware/efi/efivars` 目录是否存在。
+   - Linux 下检查 `/sys/firmware/efi/efivars` 目录是否存在；
+   - macOS (Hackintosh) 仅支持 x86_64 UEFI 模式下的 OpenCore / Clover，并需开启 `NVRAM -> WriteFlash = true`。
    - NextBoot 专注 UEFI NVRAM 方案，暂不支持传统 Legacy BIOS (MBR)。
-2. **Linux 下源码运行 GUI 点击切换提示找不到 `nextboot-cli`**
+2. **黑苹果 OpenCore 设置了 `LauncherOption = Disabled` 也能切换吗？**
+   - 可以。NextBoot 会自动扫描本机已挂载或未分配盘符的 FAT32 ESP 分区（例如独立 `MACEFI` 分区），检测 `\EFI\BOOT\BOOTX64.EFI`（配合 `.contentFlavour = "OpenCore"`）、`\EFI\OC\OpenCore.efi` 与 `\EFI\CLOVER\CLOVERX64.efi`。
+   - 当主板 NVRAM 中不存在对应条目时，NextBoot 会利用该分区的 **GPT Partition GUID** 自动合成并注册 `BootXXXX` 引导项，再通过 `BootNext` / `BootOrder` 完成切换。
+3. **黑苹果 `config.plist` 需要开启哪些配置才能双向切换？**
+   - 请在 OpenCore `config.plist` 中确保配置：
+     - `NVRAM -> WriteFlash = true`（允许向主板闪存持久写入 NVRAM 变量）
+     - `UEFI -> Quirks -> RequestBootVarRouting = true`（将 macOS 下的 `/usr/sbin/nvram` 启动变量读写正确路由至主板真实 UEFI `BootNext` / `BootOrder`，避免仅停留在 OpenCore 沙盒变量）
+   - 满足以上配置后，在 macOS 端即可使用 `NextBoot` GUI 或 `sudo nextboot-cli next windows --reboot` 直接切回 Windows / Linux。
+4. **Linux 下源码运行 GUI 点击切换提示找不到 `nextboot-cli`**
    - 通过官方 `.deb` 安装时会自动安装 `/usr/bin/nextboot-cli`；
    - 本地开发调试时请先执行 `cargo build -p boot-cli`，确保 `nextboot-cli` 与主程序位于同一输出目录或已加入 `PATH`。
-3. **如何安全验证本机主板是否支持修改 UEFI NVRAM**
-   - 在 Linux 下执行 `sudo nextboot-cli next <id>` 后运行 `nextboot-cli status` 查看「下次指定」是否生效，验证完成后执行 `sudo nextboot-cli clear-next` 复原即可。
+5. **如何安全验证本机主板是否支持修改 UEFI NVRAM**
+   - 在 Linux / macOS 下执行 `sudo nextboot-cli next <id>` 后运行 `nextboot-cli status` 查看「下次指定」是否生效，验证完成后执行 `sudo nextboot-cli clear-next` 复原即可。
 
 </details>
 

@@ -236,6 +236,20 @@ export function App() {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return list;
 
+    const macKeywords = [
+      "黑苹果",
+      "hackintosh",
+      "opencore",
+      "clover",
+      "macos",
+      "mac",
+      "苹果",
+    ];
+    const hasCjk = /[\u4e00-\u9fff]/.test(q);
+    const matchesMacAlias = macKeywords.some(
+      (kw) => q.includes(kw) || ((hasCjk || q.length >= 2) && kw.startsWith(q))
+    );
+
     return list.filter((entry) => {
       const label = (entry.os_label ?? getFallbackOsLabel(entry.os_kind)).toLowerCase();
       return (
@@ -244,7 +258,8 @@ export function App() {
         entry.id_hex.toLowerCase().includes(q) ||
         `boot${entry.id_hex.toLowerCase()}`.includes(q) ||
         label.includes(q) ||
-        (entry.efi_path?.toLowerCase().includes(q) ?? false)
+        (entry.efi_path?.toLowerCase().includes(q) ?? false) ||
+        (entry.os_kind === "mac_os" && matchesMacAlias)
       );
     });
   }, [state, filter, showAll, searchQuery]);

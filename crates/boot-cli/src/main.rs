@@ -10,7 +10,7 @@ use std::process::ExitCode;
 #[command(
     name = "nextboot-cli",
     version,
-    about = "NextBoot - 跨平台 UEFI 多系统重启切换命令行工具 (Windows / Linux)"
+    about = "NextBoot - 跨平台 UEFI 多系统重启切换命令行工具 (Windows / Linux / macOS)"
 )]
 struct Cli {
     /// 使用模拟 UEFI 数据（不修改本机真实 NVRAM，不真正重启）
@@ -39,7 +39,7 @@ enum Commands {
 
     /// 设置「仅下一次重启」进入目标系统 (UEFI BootNext)
     Next {
-        /// 目标启动项编号（如 0002 / Boot0002）或系统关键词（如 windows / ubuntu / arch / deepin）
+        /// 目标启动项编号（如 0002 / Boot0002）或系统关键词（如 windows / ubuntu / opencore / macos / 黑苹果）
         target: String,
 
         /// 设置完成后立即重启电脑
@@ -56,7 +56,7 @@ enum Commands {
 
     /// 将目标系统设为「长期默认启动项」(置顶 UEFI BootOrder)
     Default {
-        /// 目标启动项编号（如 0002 / Boot0002）或系统关键词（如 windows / ubuntu / arch / deepin）
+        /// 目标启动项编号（如 0002 / Boot0002）或系统关键词（如 windows / ubuntu / opencore / macos / 黑苹果）
         target: String,
 
         /// 设置完成后立即重启电脑
@@ -318,12 +318,37 @@ fn print_status_human(state: &BootState) {
             .collect::<Vec<_>>()
             .join(" -> ")
     );
+    if let Some(bl) = &state.bootloader {
+        let kind_label = match bl.kind.as_str() {
+            "opencore" => "OpenCore",
+            "clover" => "Clover",
+            other => other,
+        };
+        let mut details = vec![if bl.active_runtime {
+            "当前由此引导"
+        } else {
+            "已检测到引导器"
+        }
+        .to_string()];
+        if let Some(routing) = bl.boot_var_routing {
+            details.push(format!("RequestBootVarRouting={routing}"));
+        }
+        if let Some(loc) = &bl.efi_location {
+            details.push(loc.clone());
+        }
+        let ver_part = bl
+            .version
+            .as_deref()
+            .map(|v| format!(" ({v})"))
+            .unwrap_or_default();
+        println!("引导环境: {kind_label}{ver_part} [{}]", details.join(" · "));
+    }
 }
 
 fn print_entries_table(entries: &[&BootEntry], show_all: bool, total_count: usize) {
     println!(
-        "{:<10} {:<32} {:<16} {:<12} {}",
-        "编号", "名称", "系统类型", "标记", "EFI 路径"
+        "{:<10} {:<32} {:<16} {:<12} EFI 路径",
+        "编号", "名称", "系统类型", "标记"
     );
     println!("{}", "-".repeat(104));
     for e in entries {

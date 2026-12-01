@@ -1,9 +1,12 @@
 //! Linux (Ubuntu) UEFI NVRAM backend via `/sys/firmware/efi/efivars` and systemd reboot.
 
-use crate::classifier::classify_load_option;
+use crate::hackintosh::{
+    build_bootloader_info, classify_with_hackintosh_probe, discover_local_hackintosh_bootloader,
+};
 use crate::parser::{
     encode_boot_order, encode_u16_le, format_boot_id, parse_boot_id, parse_boot_order,
-    parse_load_option, parse_u16_le, EFI_GLOBAL_VARIABLE_GUID_LINUX,
+    parse_load_option, parse_u16_le, APPLE_BOOT_GUID_LINUX, EFI_GLOBAL_VARIABLE_GUID_LINUX,
+    OPENCORE_VENDOR_GUID_LINUX,
 };
 use crate::{BootBackend, BootEntry, BootError, BootState, FirmwareType, RebootOptions};
 use std::collections::HashSet;
@@ -37,7 +40,11 @@ impl LinuxBootBackend {
     }
 
     fn efivar_path(name: &str) -> PathBuf {
-        PathBuf::from(EFIVARS_DIR).join(format!("{name}-{EFI_GLOBAL_VARIABLE_GUID_LINUX}"))
+        Self::efivar_path_with_guid(name, EFI_GLOBAL_VARIABLE_GUID_LINUX)
+    }
+
+    fn efivar_path_with_guid(name: &str, guid: &str) -> PathBuf {
+        PathBuf::from(EFIVARS_DIR).join(format!("{name}-{guid}"))
     }
 
     fn clear_immutable_flag(path: &Path) -> Result<(), BootError> {
@@ -79,7 +86,11 @@ impl LinuxBootBackend {
     }
 
     fn read_efivar(name: &str) -> Result<Option<Vec<u8>>, BootError> {
-        let path = Self::efivar_path(name);
+        Self::read_efivar_with_guid(name, EFI_GLOBAL_VARIABLE_GUID_LINUX)
+    }
+
+    fn read_efivar_with_guid(name: &str, guid: &str) -> Result<Option<Vec<u8>>, BootError> {
+        let path = Self::efivar_path_with_guid(name, guid);
         match fs::read(&path) {
             Ok(bytes) => {
                 if bytes.len() < 4 {
@@ -105,13 +116,17 @@ impl LinuxBootBackend {
     }
 
     fn write_efivar(name: &str, payload: &[u8]) -> Result<(), BootError> {
+        Self::write_efivar_with_guid(name, EFI_GLOBAL_VARIABLE_GUID_LINUX, payload)
+    }
+
+    fn write_efivar_with_guid(name: &str, guid: &str, payload: &[u8]) -> Result<(), BootError> {
         if !Self::is_root() {
             return Err(BootError::PermissionDenied(
                 "修改 UEFI 引导项需要 root 权限（请通过 pkexec 或 sudo 运行）。".to_string(),
             ));
         }
 
-        let path = Self::efivar_path(name);
+        let path = Self::efivar_path_with_guid(name, guid);
         Self::clear_immutable_flag(&path)?;
 
         let mut full = Vec::with_capacity(4 + payload.len());
@@ -142,13 +157,17 @@ impl LinuxBootBackend {
     }
 
     fn delete_efivar(name: &str) -> Result<(), BootError> {
+        Self::delete_efivar_with_guid(name, EFI_GLOBAL_VARIABLE_GUID_LINUX)
+    }
+
+    fn delete_efivar_with_guid(name: &str, guid: &str) -> Result<(), BootError> {
         if !Self::is_root() {
             return Err(BootError::PermissionDenied(
                 "清除 BootNext 需要 root 权限（请通过 pkexec 或 sudo 运行）。".to_string(),
             ));
         }
 
-        let path = Self::efivar_path(name);
+        let path = Self::efivar_path_with_guid(name, guid);
         if !path.exists() {
             return Ok(());
         }
@@ -156,6 +175,42 @@ impl LinuxBootBackend {
         Self::clear_immutable_flag(&path)?;
         fs::remove_file(&path)
             .map_err(|e| BootError::Io(format!("删除 UEFI 变量 {} 失败: {e}", path.display())))
+    }
+
+    fn is_opencore_runtime() -> bool {
+        matches!(
+            Self::read_efivar_with_guid("opencore-version", OPENCORE_VENDOR_GUID_LINUX),
+            Ok(Some(_))
+        ) || matches!(
+            Self::read_efivar_with_guid("boot-path", OPENCORE_VENDOR_GUID_LINUX),
+            Ok(Some(_))
+        )
+    }
+
+    fn clear_opencore_boot_next_best_effort() {
+        if Self::is_opencore_runtime() {
+            let _ = Self::delete_efivar_with_guid("efi-boot-next-data", APPLE_BOOT_GUID_LINUX);
+        }
+    }
+
+    fn sync_opencore_boot_device_best_effort(raw_boot: &[u8]) {
+        if !Self::is_opencore_runtime() {
+            return;
+        }
+        if matches!(
+            Self::read_efivar_with_guid("efi-boot-device-data", APPLE_BOOT_GUID_LINUX),
+            Ok(Some(_))
+        ) {
+            if let Ok(parsed) = parse_load_option(raw_boot) {
+                if !parsed.device_path.raw_device_path.is_empty() {
+                    let _ = Self::write_efivar_with_guid(
+                        "efi-boot-device-data",
+                        APPLE_BOOT_GUID_LINUX,
+                        &parsed.device_path.raw_device_path,
+                    );
+                }
+            }
+        }
     }
 
     fn discover_all_boot_ids() -> Vec<u16> {
@@ -203,6 +258,7 @@ impl BootBackend for LinuxBootBackend {
                 default_boot: None,
                 boot_order: vec![],
                 entries: vec![],
+                bootloader: None,
             });
         }
 
@@ -220,6 +276,20 @@ impl BootBackend for LinuxBootBackend {
         };
 
         let default_boot = boot_order.first().copied();
+
+        let oc_version_raw =
+            Self::read_efivar_with_guid("opencore-version", OPENCORE_VENDOR_GUID_LINUX)
+                .ok()
+                .flatten();
+        let oc_boot_path_raw =
+            Self::read_efivar_with_guid("boot-path", OPENCORE_VENDOR_GUID_LINUX)
+                .ok()
+                .flatten();
+        let bootloader = build_bootloader_info(
+            oc_version_raw.as_deref(),
+            oc_boot_path_raw.as_deref(),
+            discover_local_hackintosh_bootloader(),
+        );
 
         let mut seen = HashSet::new();
         let mut all_ids = Vec::new();
@@ -239,7 +309,7 @@ impl BootBackend for LinuxBootBackend {
             let var_name = format!("Boot{}", format_boot_id(id));
             if let Ok(Some(raw)) = Self::read_efivar(&var_name) {
                 if let Ok(parsed) = parse_load_option(&raw) {
-                    let cls = classify_load_option(&parsed);
+                    let cls = classify_with_hackintosh_probe(&parsed);
                     let order_index = boot_order.iter().position(|&x| x == id);
                     entries.push(BootEntry {
                         id,
@@ -273,6 +343,7 @@ impl BootBackend for LinuxBootBackend {
             default_boot: default_boot.map(format_boot_id),
             boot_order: boot_order.iter().copied().map(format_boot_id).collect(),
             entries,
+            bootloader,
         })
     }
 
@@ -286,7 +357,9 @@ impl BootBackend for LinuxBootBackend {
             return Err(BootError::EntryNotFound(format_boot_id(id)));
         }
         let encoded = encode_u16_le(id);
-        Self::write_efivar("BootNext", &encoded)
+        Self::write_efivar("BootNext", &encoded)?;
+        Self::clear_opencore_boot_next_best_effort();
+        Ok(())
     }
 
     fn clear_boot_next(&self) -> Result<(), BootError> {
@@ -294,7 +367,9 @@ impl BootBackend for LinuxBootBackend {
         if firmware != FirmwareType::Uefi {
             return Err(BootError::UnsupportedFirmware(firmware));
         }
-        Self::delete_efivar("BootNext")
+        Self::delete_efivar("BootNext")?;
+        Self::clear_opencore_boot_next_best_effort();
+        Ok(())
     }
 
     fn set_default_boot(&self, id: u16) -> Result<(), BootError> {
@@ -303,9 +378,9 @@ impl BootBackend for LinuxBootBackend {
             return Err(BootError::UnsupportedFirmware(firmware));
         }
         let var_name = format!("Boot{}", format_boot_id(id));
-        if Self::read_efivar(&var_name)?.is_none() {
+        let Some(raw_boot) = Self::read_efivar(&var_name)? else {
             return Err(BootError::EntryNotFound(format_boot_id(id)));
-        }
+        };
 
         let mut order = match Self::read_efivar("BootOrder")? {
             Some(bytes) => parse_boot_order(&bytes)?,
@@ -315,7 +390,9 @@ impl BootBackend for LinuxBootBackend {
         order.insert(0, id);
 
         let encoded = encode_boot_order(&order);
-        Self::write_efivar("BootOrder", &encoded)
+        Self::write_efivar("BootOrder", &encoded)?;
+        Self::sync_opencore_boot_device_best_effort(&raw_boot);
+        Ok(())
     }
 
     fn reboot(&self, options: RebootOptions) -> Result<(), BootError> {

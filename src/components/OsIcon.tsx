@@ -153,9 +153,9 @@ const OS_META: Record<OsKind, OsVisualMeta> = {
     fallbackLabel: "Linux",
   },
   mac_os: {
-    color: "#475569",
-    tint: "rgba(100, 116, 139, 0.14)",
-    border: "rgba(100, 116, 139, 0.26)",
+    color: "var(--mac-icon-color, #1e293b)",
+    tint: "var(--mac-icon-tint, rgba(30, 41, 59, 0.09))",
+    border: "var(--mac-icon-border, rgba(30, 41, 59, 0.2))",
     fallbackLabel: "macOS",
   },
   network: {

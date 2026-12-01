@@ -56,6 +56,14 @@ export interface BootEntry {
   risk_warning: string | null;
 }
 
+export interface BootloaderInfo {
+  kind: "opencore" | "clover" | string;
+  version: string | null;
+  active_runtime: boolean;
+  boot_var_routing: boolean | null;
+  efi_location: string | null;
+}
+
 export interface BootState {
   firmware: FirmwareType;
   host_os: string;
@@ -66,6 +74,7 @@ export interface BootState {
   default_boot: string | null;
   boot_order: string[];
   entries: BootEntry[];
+  bootloader?: BootloaderInfo | null;
 }
 
 export interface CommandResult {

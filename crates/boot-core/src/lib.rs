@@ -1,11 +1,15 @@
 //! Cross-platform UEFI NVRAM boot management engine for NextBoot.
 
 pub mod classifier;
+pub mod hackintosh;
+pub mod macos_nvram;
 pub mod mock;
 pub mod parser;
 
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
@@ -50,6 +54,16 @@ pub struct BootEntry {
     pub risk_warning: Option<String>,
 }
 
+/// Detected Hackintosh bootloader (OpenCore / Clover) runtime & disk metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BootloaderInfo {
+    pub kind: String,
+    pub version: Option<String>,
+    pub active_runtime: bool,
+    pub boot_var_routing: Option<bool>,
+    pub efi_location: Option<String>,
+}
+
 /// Complete snapshot of the system's UEFI boot state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BootState {
@@ -62,6 +76,8 @@ pub struct BootState {
     pub default_boot: Option<String>,
     pub boot_order: Vec<String>,
     pub entries: Vec<BootEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootloader: Option<BootloaderInfo>,
 }
 
 /// Errors produced by UEFI reading, writing, or rebooting operations.
@@ -109,7 +125,11 @@ pub fn current_host_os() -> &'static str {
     {
         "linux"
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        "macos"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         "other"
     }
@@ -138,7 +158,12 @@ pub fn create_backend(use_mock: bool) -> Box<dyn BootBackend> {
         Box::new(linux::LinuxBootBackend::new())
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::MacosBootBackend::new())
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         Box::new(mock::MockBootBackend::new())
     }
@@ -202,7 +227,45 @@ pub fn resolve_target_id(state: &BootState, selector: &str) -> Result<u16, BootE
         return Ok(all_matches[0].id);
     }
 
+    if is_macos_alias(&needle) {
+        let mac_primary: Vec<&BootEntry> = state
+            .entries
+            .iter()
+            .filter(|e| e.os_kind == OsKind::MacOs && e.is_primary_os)
+            .collect();
+        if mac_primary.len() == 1 {
+            return Ok(mac_primary[0].id);
+        }
+        if mac_primary.is_empty() {
+            let mac_all: Vec<&BootEntry> = state
+                .entries
+                .iter()
+                .filter(|e| e.os_kind == OsKind::MacOs)
+                .collect();
+            if mac_all.len() == 1 {
+                return Ok(mac_all[0].id);
+            }
+        }
+    }
+
     Err(BootError::EntryNotFound(selector.to_string()))
+}
+
+fn is_macos_alias(needle: &str) -> bool {
+    matches!(
+        needle,
+        "macos"
+            | "mac"
+            | "osx"
+            | "os x"
+            | "hackintosh"
+            | "opencore"
+            | "oc"
+            | "clover"
+            | "黑苹果"
+            | "苹果"
+            | "苹果系统"
+    )
 }
 
 #[cfg(test)]
@@ -224,10 +287,14 @@ mod tests {
         assert_eq!(initial.firmware, FirmwareType::Uefi);
         assert_eq!(initial.default_boot.as_deref(), Some("0001"));
         assert_eq!(initial.boot_next, None);
-        assert_eq!(initial.entries.len(), 6);
+        assert_eq!(initial.entries.len(), 7);
         assert_eq!(
             initial.boot_order,
-            vec!["0001", "0002", "0003", "0004", "0005", "0006"]
+            vec!["0001", "0002", "0003", "0004", "0005", "0006", "0007"]
+        );
+        assert_eq!(
+            initial.bootloader.as_ref().map(|b| b.kind.as_str()),
+            Some("opencore")
         );
 
         // Resolve by name and os_label (case-insensitive)
@@ -239,6 +306,11 @@ mod tests {
         assert_eq!(resolve_target_id(&initial, "uos").unwrap(), 0x0004);
         assert_eq!(resolve_target_id(&initial, "pxe").unwrap(), 0x0005);
         assert_eq!(resolve_target_id(&initial, "固件工具").unwrap(), 0x0006);
+        assert_eq!(resolve_target_id(&initial, "opencore").unwrap(), 0x0007);
+        assert_eq!(resolve_target_id(&initial, "黑苹果").unwrap(), 0x0007);
+        assert_eq!(resolve_target_id(&initial, "hackintosh").unwrap(), 0x0007);
+        assert_eq!(resolve_target_id(&initial, "oc").unwrap(), 0x0007);
+        assert_eq!(resolve_target_id(&initial, "macos").unwrap(), 0x0007);
 
         // Set BootNext to Windows
         backend.set_boot_next(win_id).unwrap();
@@ -286,9 +358,75 @@ mod tests {
                 order_index: Some(0),
                 risk_warning: None,
             }],
+            bootloader: None,
         };
 
         assert_eq!(resolve_target_id(&state, "银河麒麟").unwrap(), 0x0001);
         assert_eq!(resolve_target_id(&state, "麒麟").unwrap(), 0x0001);
+    }
+
+    #[test]
+    fn resolve_target_id_macos_aliases_prioritize_primary_os() {
+        let state = BootState {
+            firmware: FirmwareType::Uefi,
+            host_os: "macos".to_string(),
+            is_mock: true,
+            is_elevated: true,
+            boot_current: Some("0080".to_string()),
+            boot_next: None,
+            default_boot: Some("0080".to_string()),
+            boot_order: vec!["0080".to_string(), "0081".to_string()],
+            entries: vec![
+                BootEntry {
+                    id: 0x0080,
+                    id_hex: "0080".to_string(),
+                    description: "Macintosh HD".to_string(),
+                    display_name: "Macintosh HD".to_string(),
+                    efi_path: Some("\\System\\Library\\CoreServices\\boot.efi".to_string()),
+                    os_kind: OsKind::MacOs,
+                    os_label: "macOS".to_string(),
+                    active: true,
+                    is_primary_os: true,
+                    is_current: true,
+                    is_default: true,
+                    is_next: false,
+                    order_index: Some(0),
+                    risk_warning: None,
+                },
+                BootEntry {
+                    id: 0x0081,
+                    id_hex: "0081".to_string(),
+                    description: "Recovery".to_string(),
+                    display_name: "Recovery".to_string(),
+                    efi_path: Some("\\com.apple.recovery.boot\\boot.efi".to_string()),
+                    os_kind: OsKind::MacOs,
+                    os_label: "macOS Recovery".to_string(),
+                    active: true,
+                    is_primary_os: false,
+                    is_current: false,
+                    is_default: false,
+                    is_next: false,
+                    order_index: Some(1),
+                    risk_warning: Some("Recovery".to_string()),
+                },
+            ],
+            bootloader: None,
+        };
+
+        for alias in [
+            "macos",
+            "mac",
+            "osx",
+            "os x",
+            "hackintosh",
+            "opencore",
+            "oc",
+            "clover",
+            "黑苹果",
+            "苹果",
+            "苹果系统",
+        ] {
+            assert_eq!(resolve_target_id(&state, alias).unwrap(), 0x0080, "alias={alias}");
+        }
     }
 }

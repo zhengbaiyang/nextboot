@@ -1,9 +1,12 @@
 //! Windows UEFI NVRAM and system reboot backend using Win32 APIs.
 
-use crate::classifier::classify_load_option;
+use crate::hackintosh::{
+    build_bootloader_info, classify_with_hackintosh_probe, discover_local_hackintosh_bootloader,
+};
 use crate::parser::{
     encode_boot_order, encode_u16_le, format_boot_id, parse_boot_order, parse_load_option,
-    parse_u16_le, EFI_GLOBAL_VARIABLE_GUID_WINDOWS,
+    parse_u16_le, APPLE_BOOT_GUID_WINDOWS, EFI_GLOBAL_VARIABLE_GUID_WINDOWS,
+    OPENCORE_VENDOR_GUID_WINDOWS,
 };
 use crate::{BootBackend, BootEntry, BootError, BootState, FirmwareType, RebootOptions};
 use std::collections::HashSet;
@@ -108,8 +111,12 @@ impl WindowsBootBackend {
     }
 
     fn read_uefi_var(name: &str) -> Result<Option<Vec<u8>>, BootError> {
+        Self::read_uefi_var_with_guid(name, EFI_GLOBAL_VARIABLE_GUID_WINDOWS)
+    }
+
+    fn read_uefi_var_with_guid(name: &str, guid: &str) -> Result<Option<Vec<u8>>, BootError> {
         let wide_name = Self::to_wide_null(name);
-        let wide_guid = Self::to_wide_null(EFI_GLOBAL_VARIABLE_GUID_WINDOWS);
+        let wide_guid = Self::to_wide_null(guid);
 
         let mut buf_size = 4096usize;
         for _ in 0..4 {
@@ -154,9 +161,13 @@ impl WindowsBootBackend {
     }
 
     fn write_uefi_var(name: &str, data: &[u8]) -> Result<(), BootError> {
+        Self::write_uefi_var_with_guid(name, EFI_GLOBAL_VARIABLE_GUID_WINDOWS, data)
+    }
+
+    fn write_uefi_var_with_guid(name: &str, guid: &str, data: &[u8]) -> Result<(), BootError> {
         Self::enable_privilege(SE_SYSTEM_ENVIRONMENT_NAME)?;
         let wide_name = Self::to_wide_null(name);
-        let wide_guid = Self::to_wide_null(EFI_GLOBAL_VARIABLE_GUID_WINDOWS);
+        let wide_guid = Self::to_wide_null(guid);
 
         let ptr = if data.is_empty() {
             std::ptr::null()
@@ -191,6 +202,42 @@ impl WindowsBootBackend {
         Ok(())
     }
 
+    fn is_opencore_runtime() -> bool {
+        matches!(
+            Self::read_uefi_var_with_guid("opencore-version", OPENCORE_VENDOR_GUID_WINDOWS),
+            Ok(Some(_))
+        ) || matches!(
+            Self::read_uefi_var_with_guid("boot-path", OPENCORE_VENDOR_GUID_WINDOWS),
+            Ok(Some(_))
+        )
+    }
+
+    fn clear_opencore_boot_next_best_effort() {
+        if Self::is_opencore_runtime() {
+            let _ = Self::write_uefi_var_with_guid("efi-boot-next-data", APPLE_BOOT_GUID_WINDOWS, &[]);
+        }
+    }
+
+    fn sync_opencore_boot_device_best_effort(raw_boot: &[u8]) {
+        if !Self::is_opencore_runtime() {
+            return;
+        }
+        if matches!(
+            Self::read_uefi_var_with_guid("efi-boot-device-data", APPLE_BOOT_GUID_WINDOWS),
+            Ok(Some(_))
+        ) {
+            if let Ok(parsed) = parse_load_option(raw_boot) {
+                if !parsed.device_path.raw_device_path.is_empty() {
+                    let _ = Self::write_uefi_var_with_guid(
+                        "efi-boot-device-data",
+                        APPLE_BOOT_GUID_WINDOWS,
+                        &parsed.device_path.raw_device_path,
+                    );
+                }
+            }
+        }
+    }
+
     fn read_boot_entry(
         id: u16,
         boot_current: Option<u16>,
@@ -204,7 +251,7 @@ impl WindowsBootBackend {
         };
 
         let parsed = parse_load_option(&raw)?;
-        let cls = classify_load_option(&parsed);
+        let cls = classify_with_hackintosh_probe(&parsed);
 
         Ok(Some(BootEntry {
             id,
@@ -254,6 +301,7 @@ impl BootBackend for WindowsBootBackend {
                 default_boot: None,
                 boot_order: vec![],
                 entries: vec![],
+                bootloader: None,
             });
         }
 
@@ -276,6 +324,20 @@ impl BootBackend for WindowsBootBackend {
 
         let default_boot = boot_order.first().copied();
 
+        let oc_version_raw =
+            Self::read_uefi_var_with_guid("opencore-version", OPENCORE_VENDOR_GUID_WINDOWS)
+                .ok()
+                .flatten();
+        let oc_boot_path_raw =
+            Self::read_uefi_var_with_guid("boot-path", OPENCORE_VENDOR_GUID_WINDOWS)
+                .ok()
+                .flatten();
+        let bootloader = build_bootloader_info(
+            oc_version_raw.as_deref(),
+            oc_boot_path_raw.as_deref(),
+            discover_local_hackintosh_bootloader(),
+        );
+
         let mut seen = HashSet::new();
         let mut candidate_ids = Vec::new();
         for &id in &boot_order {
@@ -286,6 +348,11 @@ impl BootBackend for WindowsBootBackend {
         for extra in [boot_current, boot_next].into_iter().flatten() {
             if seen.insert(extra) {
                 candidate_ids.push(extra);
+            }
+        }
+        for id in (0x0000u16..=0x001Fu16).chain(0x0080u16..=0x0087u16) {
+            if seen.insert(id) {
+                candidate_ids.push(id);
             }
         }
 
@@ -313,6 +380,7 @@ impl BootBackend for WindowsBootBackend {
             default_boot: default_boot.map(format_boot_id),
             boot_order: boot_order.iter().copied().map(format_boot_id).collect(),
             entries,
+            bootloader,
         })
     }
 
@@ -330,7 +398,9 @@ impl BootBackend for WindowsBootBackend {
         }
 
         let encoded = encode_u16_le(id);
-        Self::write_uefi_var("BootNext", &encoded)
+        Self::write_uefi_var("BootNext", &encoded)?;
+        Self::clear_opencore_boot_next_best_effort();
+        Ok(())
     }
 
     fn clear_boot_next(&self) -> Result<(), BootError> {
@@ -338,7 +408,9 @@ impl BootBackend for WindowsBootBackend {
         if firmware != FirmwareType::Uefi {
             return Err(BootError::UnsupportedFirmware(firmware));
         }
-        Self::write_uefi_var("BootNext", &[])
+        Self::write_uefi_var("BootNext", &[])?;
+        Self::clear_opencore_boot_next_best_effort();
+        Ok(())
     }
 
     fn set_default_boot(&self, id: u16) -> Result<(), BootError> {
@@ -349,9 +421,9 @@ impl BootBackend for WindowsBootBackend {
         Self::enable_privilege(SE_SYSTEM_ENVIRONMENT_NAME)?;
 
         let var_name = format!("Boot{}", format_boot_id(id));
-        if Self::read_uefi_var(&var_name)?.is_none() {
+        let Some(raw_boot) = Self::read_uefi_var(&var_name)? else {
             return Err(BootError::EntryNotFound(format_boot_id(id)));
-        }
+        };
 
         let mut order = match Self::read_uefi_var("BootOrder")? {
             Some(bytes) => parse_boot_order(&bytes)?,
@@ -362,7 +434,9 @@ impl BootBackend for WindowsBootBackend {
         order.insert(0, id);
 
         let encoded = encode_boot_order(&order);
-        Self::write_uefi_var("BootOrder", &encoded)
+        Self::write_uefi_var("BootOrder", &encoded)?;
+        Self::sync_opencore_boot_device_best_effort(&raw_boot);
+        Ok(())
     }
 
     fn reboot(&self, options: RebootOptions) -> Result<(), BootError> {

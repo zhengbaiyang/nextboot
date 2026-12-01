@@ -166,7 +166,7 @@ export function ConfirmRebootModal({
           <div className={`force-switch-card ${forceReboot ? "is-active" : ""}`}>
             <div className="force-switch-copy">
               <label htmlFor="force-reboot-switch" className="force-switch-title">
-                强制重启（忽略未保存程序阻塞 / systemd 抑制锁）
+                强制重启（忽略未保存程序阻塞 / systemd 抑制锁 / 强制立即重启）
               </label>
               <div className="force-switch-hint">
                 默认关闭以保护未保存文档；远控场景如担心后台程序阻塞关机界面，可开启此项。

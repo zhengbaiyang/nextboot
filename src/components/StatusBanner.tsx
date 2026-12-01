@@ -1,4 +1,4 @@
-import type { BootEntry, BootState, UpdateInfo } from "../types";
+import type { BootEntry, BootloaderInfo, BootState, UpdateInfo } from "../types";
 import { OsIcon } from "./OsIcon";
 import { ToggleSwitch } from "./ToggleSwitch";
 
@@ -21,6 +21,59 @@ function resolveEntry(state: BootState, idHex: string | null): BootEntry | null 
   return state.entries.find((e) => e.id_hex === idHex) ?? null;
 }
 
+function formatHostOs(hostOs: string): string {
+  switch (hostOs) {
+    case "windows":
+      return "Windows";
+    case "linux":
+      return "Linux";
+    case "macos":
+      return "macOS";
+    default:
+      return "UEFI";
+  }
+}
+
+function formatBootloaderBadge(bootloader: BootloaderInfo) {
+  const kindLower = bootloader.kind.toLowerCase();
+  const label =
+    kindLower === "opencore"
+      ? "OpenCore"
+      : kindLower === "clover"
+        ? "Clover"
+        : bootloader.kind;
+
+  const status =
+    bootloader.active_runtime && bootloader.boot_var_routing
+      ? "路由模式"
+      : bootloader.active_runtime
+        ? "引导中"
+        : "已检测";
+
+  const statusClass =
+    bootloader.active_runtime && bootloader.boot_var_routing
+      ? "is-routing"
+      : bootloader.active_runtime
+        ? "is-active"
+        : "";
+
+  const tooltipParts = [
+    `${label} · ${status}`,
+    bootloader.version ? `版本: ${bootloader.version}` : null,
+    bootloader.efi_location ? `EFI: ${bootloader.efi_location}` : null,
+    bootloader.boot_var_routing !== null
+      ? `RequestBootVarRouting: ${bootloader.boot_var_routing ? "true" : "false"}`
+      : null,
+  ].filter(Boolean);
+
+  return {
+    label,
+    status,
+    statusClass,
+    tooltip: tooltipParts.join("\n"),
+  };
+}
+
 export function StatusBanner({
   state,
   busy,
@@ -41,6 +94,9 @@ export function StatusBanner({
 
   const targetEntry = nextEntry ?? defaultEntry;
   const hasExplicitNext = Boolean(state.boot_next);
+  const bootloaderBadge = state.bootloader
+    ? formatBootloaderBadge(state.bootloader)
+    : null;
 
   return (
     <section className="bento-overview" aria-label="引导状态总览与快捷控制">
@@ -54,9 +110,20 @@ export function StatusBanner({
             <div className="uefi-live-pill">
               <span className="live-dot" aria-hidden="true" />
               <span>
-                UEFI 已就绪 · {state.host_os === "windows" ? "Windows" : "Linux"}
+                UEFI 已就绪 · {formatHostOs(state.host_os)}
               </span>
             </div>
+            {bootloaderBadge && (
+              <span
+                className={`bootloader-pill ${bootloaderBadge.statusClass}`}
+                title={bootloaderBadge.tooltip}
+              >
+                <span className="bootloader-dot" aria-hidden="true" />
+                <span>
+                  {bootloaderBadge.label} · {bootloaderBadge.status}
+                </span>
+              </span>
+            )}
             <span className="hero-count-pill">
               {primaryCount} 系统 · {state.entries.length} 项
             </span>
