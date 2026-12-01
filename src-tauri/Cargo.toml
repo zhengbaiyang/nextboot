@@ -16,7 +16,7 @@ tauri-build = { version = "2", features = [] }
 boot-core = { path = "../crates/boot-core" }
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "2", features = [] }
+tauri = { version = "~2.13.0", features = [] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 semver = "1"
 futures-util = "0.3"
